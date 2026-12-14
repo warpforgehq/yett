@@ -83,8 +83,8 @@ fn keygen_register_reuses_the_identity_under_a_pty() {
     .spawn() else {
         return;
     };
-    passphrase(&first, "pw");
-    first.answer("confirm the dev passphrase", "pw\n");
+    passphrase(&first, "correct horse battery");
+    first.answer("confirm the dev passphrase", "correct horse battery\n");
     let (first_text, status) = first.finish();
     assert!(status.success(), "{first_text}");
 
@@ -98,7 +98,7 @@ fn keygen_register_reuses_the_identity_under_a_pty() {
     .spawn() else {
         return;
     };
-    passphrase(&second, "pw");
+    passphrase(&second, "correct horse battery");
     let (second_text, status) = second.finish();
     assert!(status.success(), "{second_text}");
     assert!(

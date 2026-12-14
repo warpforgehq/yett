@@ -212,7 +212,8 @@ project files stay and the printed line resumes setup.
 
 `keygen` writes the passphrase-encrypted identity to
 `$XDG_CONFIG_HOME/yett/<tier>.key.age` (`~/.config/yett/` when unset), or
-reuses the existing file by unlocking it, and prints the public key.
+reuses the existing file by unlocking it, and prints the public key. A new
+identity needs a passphrase of at least 12 characters; several words work well.
 `--register <handle>` adds that key to `.yett/secrets-access.yaml` for the tier
 and refreshes `.sops.yaml`; it never rewraps encrypted files, so when those
 already exist a current recipient runs `access sync`.

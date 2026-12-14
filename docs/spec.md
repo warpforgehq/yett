@@ -233,7 +233,9 @@ command (`run`, `get`, `check`, `access sync`) takes `--identity <path>`, with
   `set` can follow immediately. A tier list with more than one tier plus
   `--handle` is refused, because each tier needs its own identity and prompt.
 - **`keygen`** creates the passphrase-encrypted identity at the default path
-  and prints the public key. With `--register <h>` it also adds the key to the
+  and prints the public key. A new identity needs a passphrase of at least 12
+  characters that is not one repeated character; a weaker one exits 1 and
+  writes nothing. With `--register <h>` it also adds the key to the
   access list for the tier and refreshes `.sops.yaml`. When the identity
   already exists it is unlocked with one prompt and its public key registered
   rather than regenerated. It never rewraps existing encrypted files; that
