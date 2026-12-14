@@ -161,6 +161,14 @@ pub fn keygen(
             "the passphrase is empty; nothing was written".to_string(),
         ));
     }
+    let first = passphrase.chars().next();
+    let all_same = passphrase.chars().all(|c| Some(c) == first);
+    if passphrase.chars().count() < 12 || all_same {
+        return Err(Error::Usage(
+            "the passphrase is too weak; use at least 12 characters and prefer several words; nothing was written"
+                .to_string(),
+        ));
+    }
     if *passphrase != *confirmation {
         return Err(Error::Usage(
             "the passphrases do not match; nothing was written".to_string(),
@@ -371,5 +379,7 @@ fn write_private(path: &Path, bytes: &[u8]) -> Result<(), Error> {
         .map_err(|error| Error::Usage(format!("cannot write {}: {error}", path.display())))
 }
 
+#[cfg(test)]
+mod policy_tests;
 #[cfg(test)]
 mod tests;

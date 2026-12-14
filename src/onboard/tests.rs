@@ -4,7 +4,7 @@ use super::*;
 use crate::identity::{IdentityError, IdentityStore, Passphrase};
 use crate::rops_bridge::EnvSandbox;
 
-struct FakePrompt {
+pub(super) struct FakePrompt {
     passphrase: String,
     confirmation: String,
     prompts: usize,
@@ -12,7 +12,7 @@ struct FakePrompt {
 }
 
 impl FakePrompt {
-    fn matching(passphrase: &str) -> Self {
+    pub(super) fn matching(passphrase: &str) -> Self {
         Self {
             passphrase: passphrase.to_string(),
             confirmation: passphrase.to_string(),
@@ -43,7 +43,7 @@ impl PassphrasePrompt for FakePrompt {
     }
 }
 
-fn config_home(dir: &Path) -> (EnvSandbox, PathBuf) {
+pub(super) fn config_home(dir: &Path) -> (EnvSandbox, PathBuf) {
     let env = EnvSandbox::acquire();
     env.unset("YETT_IDENTITY");
     env.set("XDG_CONFIG_HOME", dir);
@@ -120,8 +120,12 @@ fn keygen_refuses_to_overwrite_an_existing_identity() {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, b"leave me alone").unwrap();
 
-    let err = keygen("dev", &mut FakePrompt::matching("pw"), Some(10))
-        .expect_err("an existing identity must be refused");
+    let err = keygen(
+        "dev",
+        &mut FakePrompt::matching("correct horse battery"),
+        Some(10),
+    )
+    .expect_err("an existing identity must be refused");
     assert!(matches!(err, Error::Usage(_)), "{err:?}");
     assert_eq!(std::fs::read(&path).unwrap(), b"leave me alone");
 }
@@ -142,7 +146,7 @@ fn keygen_rejects_mismatched_passphrases() {
     let dir = tempfile::tempdir().unwrap();
     let (_env, path) = config_home(dir.path());
 
-    let mut prompt = FakePrompt::mismatched("first", "second");
+    let mut prompt = FakePrompt::mismatched("correct horse battery", "correct horse staple");
     let err = keygen("dev", &mut prompt, Some(10)).expect_err("mismatch must fail");
     assert!(matches!(err, Error::Usage(_)), "{err:?}");
     assert!(!path.exists());
@@ -168,8 +172,12 @@ fn keygen_fails_when_no_config_or_home_is_set() {
     env.unset("XDG_CONFIG_HOME");
     env.unset("HOME");
 
-    let err = keygen("dev", &mut FakePrompt::matching("pw"), Some(10))
-        .expect_err("no path is determinable");
+    let err = keygen(
+        "dev",
+        &mut FakePrompt::matching("correct horse battery"),
+        Some(10),
+    )
+    .expect_err("no path is determinable");
     assert!(matches!(err, Error::Usage(_)), "{err:?}");
     assert!(err.to_string().contains("cannot determine"));
 }
@@ -227,13 +235,13 @@ fn keygen_register_reuses_an_existing_identity_with_one_prompt() {
         "dev",
         "you",
         dir.path(),
-        &mut FakePrompt::matching("pw"),
+        &mut FakePrompt::matching("correct horse battery"),
         Some(10),
     )
     .unwrap();
     let bytes_before = std::fs::read(&first.path).unwrap();
 
-    let mut prompt = FakePrompt::matching("pw");
+    let mut prompt = FakePrompt::matching("correct horse battery");
     let second = keygen_register("dev", "you", dir.path(), &mut prompt, Some(10)).unwrap();
 
     assert!(second.reused, "{second:?}");
@@ -253,7 +261,7 @@ fn keygen_register_without_an_access_list_names_init_and_writes_no_identity() {
     let dir = tempfile::tempdir().unwrap();
     let (_env, path) = config_home(dir.path());
 
-    let mut prompt = FakePrompt::matching("pw");
+    let mut prompt = FakePrompt::matching("correct horse battery");
     let error = keygen_register("dev", "you", dir.path(), &mut prompt, Some(10))
         .expect_err("no access list");
     assert!(matches!(error, Error::Usage(_)), "{error:?}");
@@ -268,7 +276,7 @@ fn init_with_handle_scaffolds_and_registers_in_one_step() {
     let dir = tempfile::tempdir().unwrap();
     let (_env, path) = config_home(dir.path());
 
-    let mut prompt = FakePrompt::matching("pw");
+    let mut prompt = FakePrompt::matching("correct horse battery");
     let out = init_with_handle_impl(dir.path(), "dev", "you", &mut prompt, Some(10), true).unwrap();
 
     assert!(out.init.access_path.is_file());
@@ -296,7 +304,7 @@ fn init_with_handle_refuses_more_than_one_tier_without_writing() {
         dir.path(),
         "dev,staging",
         "you",
-        &mut FakePrompt::matching("pw"),
+        &mut FakePrompt::matching("correct horse battery"),
         Some(10),
         true,
     )
@@ -319,7 +327,7 @@ fn init_with_handle_refuses_without_a_tty_without_writing() {
         dir.path(),
         "dev",
         "you",
-        &mut FakePrompt::matching("pw"),
+        &mut FakePrompt::matching("correct horse battery"),
         Some(10),
         false,
     )
