@@ -55,7 +55,7 @@ short-lived process, and the files are plain SOPS.
 ```sh
 brew trust warpforgehq/tap          # one-time; Homebrew asks this of any third-party tap
 brew install warpforgehq/tap/yett   # macOS and Linux
-cargo install yett                  # with a Rust toolchain
+cargo install --locked yett         # with a Rust toolchain
 npm install -g @warpforge/yett      # or run it once with `npx yett`
 ```
 
@@ -181,6 +181,23 @@ $ yett check --identity "$CI_IDENTITY" ; echo $?
 disagree, and when any reference in `.env.refs` does not resolve. Point
 `--identity` at a plaintext key file exported from CI secrets for unattended
 runs; the default identity path only accepts a passphrase-encrypted key.
+
+Give CI a separate identity for each tier, each under its own handle, never a
+person's key. Generate it with `age-keygen -o ci-dev.key`, store the file in
+the CI secret store, register the public key with
+`yett access add ci-dev dev <age1...>`, and run `yett access sync`. Most jobs
+need only the dev identity. Give CI the prod identity only for a job that must
+read prod values, and then only as a masked secret in a protected environment
+(on GitHub, an environment with required reviewers that only the deploying
+branch can use), never as a repository-wide secret.
+
+The plaintext identity in CI decrypts every version of that tier committed
+while it was a recipient, from the whole git history, not just the current
+file. Treat any CI compromise as a leak of every tier CI held a key for: remove
+each CI key (`yett access remove ci-dev`; for prod, `yett access remove ci-prod
+--force-prod`), make sure the tier is rewrapped (`yett access sync`), register
+a fresh CI identity, and rotate every value of that tier at its source.
+Removing the key alone protects only what is committed afterwards.
 
 | Code | Meaning |
 | --- | --- |
