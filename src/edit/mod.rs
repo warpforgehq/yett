@@ -95,13 +95,18 @@ pub fn edit(tier: &str, identity: Option<PathBuf>) -> Result<(), Error> {
     }
 
     let edited = SecretBuf::from_zeroizing(Zeroizing::new(workspace.read()?.into_bytes()));
-    drop(workspace);
+    let closed = workspace.close();
 
-    let mut parsed: serde_yaml::Mapping = serde_yaml::from_str(edited.as_str())
-        .map_err(|error| Error::Usage(format!("the edited document is unusable: {error}")))?;
-    let _wiped = zeroize_mapping(&mut parsed);
-
-    file.seal(edited.as_str())
+    let sealed = serde_yaml::from_str::<serde_yaml::Mapping>(edited.as_str())
+        .map_err(|error| Error::Usage(format!("the edited document is unusable: {error}")))
+        .and_then(|mut parsed| {
+            let _wiped = zeroize_mapping(&mut parsed);
+            file.seal(edited.as_str())
+        });
+    if let (Err(_), Err(teardown)) = (&sealed, &closed) {
+        eprintln!("yett: {teardown}");
+    }
+    sealed.and(closed)
 }
 
 pub(crate) fn merge(

@@ -17,13 +17,23 @@ pub(super) struct Workspace {
 
 struct DeviceGuard {
     device: String,
+    volume: PathBuf,
     armed: bool,
+}
+
+impl DeviceGuard {
+    fn release(&mut self) -> Result<(), Error> {
+        if !std::mem::take(&mut self.armed) {
+            return Ok(());
+        }
+        teardown(&self.device, &self.volume, &run)
+    }
 }
 
 impl Drop for DeviceGuard {
     fn drop(&mut self) {
-        if self.armed {
-            let _ = run(&detach_argv(&self.device));
+        if let Err(error) = self.release() {
+            eprintln!("yett: {error}");
         }
     }
 }
@@ -44,6 +54,11 @@ impl Workspace {
         })
     }
 
+    pub(super) fn close(mut self) -> Result<(), Error> {
+        let _ = std::fs::remove_file(&self.path);
+        self.device.as_mut().map_or(Ok(()), DeviceGuard::release)
+    }
+
     #[cfg(target_os = "linux")]
     pub(super) fn create(tier: &str) -> Result<Self, Error> {
         let directory = shm_dir(Path::new(SHM))?.join(format!("yett-{}", unique_suffix()));
@@ -62,6 +77,14 @@ impl Workspace {
 
     #[cfg(target_os = "macos")]
     pub(super) fn create(tier: &str) -> Result<Self, Error> {
+        Self::create_with(tier, &run)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn create_with(
+        tier: &str,
+        run: &dyn Fn(&[String]) -> Result<String, Error>,
+    ) -> Result<Self, Error> {
         let attached = run(&attach_argv())?;
         let device = match parse_device(&attached) {
             Some(device) => device,
@@ -77,18 +100,23 @@ impl Workspace {
                 )));
             }
         };
-        let guard = DeviceGuard {
-            device: device.clone(),
-            armed: true,
-        };
         let label = format!("yett-{}", unique_suffix());
         let volume = Path::new(VOLUMES).join(&label);
+        let guard = DeviceGuard {
+            device: device.clone(),
+            volume: volume.clone(),
+            armed: true,
+        };
         let workspace = Workspace {
             path: volume.join(document_name(tier)),
             directory: None,
             device: Some(guard),
         };
-        run(&erase_argv(&label, &device))?;
+        // `diskutil eraseVolume` mounts with ownership ignored, so every local user sees
+        // the 0600 file as their own; an explicit `owners` mount keeps modes enforced.
+        run(&format_argv(&label, &device))?;
+        run(&mount_argv(&device))?;
+        private_mode(&volume, 0o700)?;
         create_private(&workspace.path)?;
         Ok(workspace)
     }
@@ -141,7 +169,7 @@ fn create_private(path: &Path) -> Result<(), Error> {
         .map_err(|error| unsupported(&format!("cannot create {}: {error}", path.display())))
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn private_mode(path: &Path, mode: u32) -> Result<(), Error> {
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
@@ -196,12 +224,22 @@ pub(super) fn attach_argv() -> Vec<String> {
 }
 
 #[cfg(any(target_os = "macos", test))]
-pub(super) fn erase_argv(label: &str, device: &str) -> Vec<String> {
+pub(super) fn format_argv(label: &str, device: &str) -> Vec<String> {
+    vec![
+        "newfs_hfs".to_string(),
+        "-v".to_string(),
+        label.to_string(),
+        device.to_string(),
+    ]
+}
+
+#[cfg(any(target_os = "macos", test))]
+pub(super) fn mount_argv(device: &str) -> Vec<String> {
     vec![
         "diskutil".to_string(),
-        "eraseVolume".to_string(),
-        "HFS+".to_string(),
-        label.to_string(),
+        "mount".to_string(),
+        "-mountOptions".to_string(),
+        "owners,nobrowse".to_string(),
         device.to_string(),
     ]
 }
@@ -212,6 +250,32 @@ pub(super) fn detach_argv(device: &str) -> Vec<String> {
         "detach".to_string(),
         device.to_string(),
     ]
+}
+
+pub(super) fn force_unmount_argv(device: &str) -> Vec<String> {
+    vec![
+        "diskutil".to_string(),
+        "unmountDisk".to_string(),
+        "force".to_string(),
+        device.to_string(),
+    ]
+}
+
+fn teardown(
+    device: &str,
+    volume: &Path,
+    run: &dyn Fn(&[String]) -> Result<String, Error>,
+) -> Result<(), Error> {
+    if run(&detach_argv(device)).is_ok() {
+        return Ok(());
+    }
+    let _ = run(&force_unmount_argv(device));
+    run(&detach_argv(device)).map(|_| ()).map_err(|_| {
+        Error::Usage(format!(
+            "the RAM disk {device} mounted at {} could not be detached, so the decrypted document may still be on it; run `diskutil unmountDisk force {device}` and then `hdiutil detach {device}`",
+            volume.display()
+        ))
+    })
 }
 
 #[cfg(any(target_os = "macos", test))]

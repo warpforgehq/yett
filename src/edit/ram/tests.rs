@@ -7,8 +7,18 @@ fn the_ram_disk_argv_is_built_without_running_anything() {
         vec!["hdiutil", "attach", "-nomount", "ram://32768"]
     );
     assert_eq!(
-        erase_argv("yett-4242", "/dev/disk7"),
-        vec!["diskutil", "eraseVolume", "HFS+", "yett-4242", "/dev/disk7"]
+        format_argv("yett-4242", "/dev/disk7"),
+        vec!["newfs_hfs", "-v", "yett-4242", "/dev/disk7"]
+    );
+    assert_eq!(
+        mount_argv("/dev/disk7"),
+        vec![
+            "diskutil",
+            "mount",
+            "-mountOptions",
+            "owners,nobrowse",
+            "/dev/disk7"
+        ]
     );
     assert_eq!(
         detach_argv("/dev/disk7"),
@@ -78,4 +88,159 @@ fn the_workspace_file_is_gone_once_the_guard_drops() {
         "{} survived the guard",
         directory.display()
     );
+}
+
+const STUCK: &str = "/dev/disk6";
+const STUCK_VOLUME: &str = "/Volumes/yett-4242";
+
+fn teardown_with_failures(failing: &[usize]) -> (Result<(), Error>, Vec<Vec<String>>) {
+    let calls = std::cell::RefCell::new(Vec::new());
+    let runner = |argv: &[String]| {
+        let mut calls = calls.borrow_mut();
+        calls.push(argv.to_vec());
+        if failing.contains(&(calls.len() - 1)) {
+            Err(unsupported("refused on purpose"))
+        } else {
+            Ok(String::new())
+        }
+    };
+    let result = teardown(STUCK, Path::new(STUCK_VOLUME), &runner);
+    (result, calls.into_inner())
+}
+
+#[test]
+fn a_ram_disk_that_detaches_needs_nothing_else() {
+    let (result, calls) = teardown_with_failures(&[]);
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(calls, vec![detach_argv(STUCK)]);
+}
+
+#[test]
+fn a_stuck_ram_disk_is_force_unmounted_then_detached_again() {
+    let (result, calls) = teardown_with_failures(&[0]);
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(
+        calls,
+        vec![
+            vec!["hdiutil", "detach", STUCK],
+            vec!["diskutil", "unmountDisk", "force", STUCK],
+            vec!["hdiutil", "detach", STUCK],
+        ]
+    );
+}
+
+#[test]
+fn a_ram_disk_that_stays_attached_is_reported_with_its_mount_point() {
+    for failing in [&[0, 2][..], &[0, 1, 2][..]] {
+        let (result, calls) = teardown_with_failures(failing);
+        let error = result.expect_err("a teardown failure");
+        let text = error.to_string();
+        assert_eq!(error.exit_code(), 1, "{text}");
+        assert!(text.contains(STUCK), "{text}");
+        assert!(text.contains(STUCK_VOLUME), "{text}");
+        assert_eq!(
+            calls,
+            vec![
+                detach_argv(STUCK),
+                force_unmount_argv(STUCK),
+                detach_argv(STUCK)
+            ]
+        );
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn closing_a_workspace_whose_ram_disk_will_not_detach_is_an_error() {
+    let missing = "/dev/yett-no-such-disk";
+    let workspace = Workspace {
+        path: std::env::temp_dir().join(format!("yett-close-{}", unique_suffix())),
+        directory: None,
+        device: Some(DeviceGuard {
+            device: missing.to_string(),
+            volume: PathBuf::from(STUCK_VOLUME),
+            armed: true,
+        }),
+    };
+
+    let error = workspace.close().expect_err("a detach failure");
+    let text = error.to_string();
+    assert_eq!(error.exit_code(), 1, "{text}");
+    assert!(text.contains(missing), "{text}");
+    assert!(text.contains(STUCK_VOLUME), "{text}");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn the_macos_ram_disk_enforces_ownership_and_stays_out_of_finder() {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::PermissionsExt;
+    const MNT_DONTBROWSE: u32 = 0x0010_0000;
+    const MNT_IGNORE_OWNERSHIP: u32 = 0x0020_0000;
+
+    let workspace = Workspace::create("dev").expect("macOS RAM disk workspace");
+    let path = workspace.path().to_path_buf();
+    let volume = path.parent().expect("a volume").to_path_buf();
+    let raw = std::ffi::CString::new(volume.as_os_str().as_bytes()).unwrap();
+    let mut stats: libc::statfs = unsafe { std::mem::zeroed() };
+    assert_eq!(unsafe { libc::statfs(raw.as_ptr(), &mut stats) }, 0);
+    let flags = stats.f_flags;
+    let volume_mode = std::fs::metadata(&volume).unwrap().permissions().mode();
+    let file_mode = std::fs::metadata(&path).unwrap().permissions().mode();
+    let spotlight = std::process::Command::new("mdutil")
+        .arg("-s")
+        .arg(&volume)
+        .output()
+        .unwrap();
+    let spotlight = String::from_utf8_lossy(&spotlight.stdout).into_owned();
+    drop(workspace);
+
+    assert!(
+        !spotlight.contains("Indexing enabled"),
+        "Spotlight indexes the RAM disk: {spotlight}"
+    );
+    assert_eq!(
+        flags & MNT_IGNORE_OWNERSHIP,
+        0,
+        "ownership ignored: {flags:#x}"
+    );
+    assert_ne!(flags & MNT_DONTBROWSE, 0, "visible in Finder: {flags:#x}");
+    assert_eq!(volume_mode & 0o777, 0o700, "{volume_mode:o}");
+    assert_eq!(file_mode & 0o777, 0o600, "{file_mode:o}");
+    assert!(!volume.exists(), "{} survived the guard", volume.display());
+}
+
+#[cfg(target_os = "macos")]
+fn assert_detached_after_failing(program: &str) {
+    let device = std::cell::RefCell::new(None);
+    let failing = |argv: &[String]| {
+        if argv[0] == program {
+            return Err(unsupported(&format!("{program} failed on purpose")));
+        }
+        let stdout = run(argv)?;
+        if argv == attach_argv().as_slice() {
+            *device.borrow_mut() = parse_device(&stdout);
+        }
+        Ok(stdout)
+    };
+
+    let error = Workspace::create_with("dev", &failing)
+        .err()
+        .expect("a failure");
+    let device = device.into_inner().expect("hdiutil attached a device");
+
+    assert!(error.to_string().contains(program), "{error}");
+    assert!(!Path::new(&device).exists(), "{device} is still attached");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_failed_format_detaches_the_ram_disk() {
+    assert_detached_after_failing("newfs_hfs");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_failed_mount_detaches_the_ram_disk() {
+    assert_detached_after_failing("diskutil");
 }
