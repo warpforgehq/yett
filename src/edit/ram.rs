@@ -8,6 +8,8 @@ const SHM: &str = "/dev/shm";
 const VOLUMES: &str = "/Volumes";
 #[cfg(any(target_os = "macos", test))]
 const RAM_SECTORS: &str = "ram://32768";
+#[cfg(any(target_os = "linux", test))]
+const SWAP_WARNING: &str = "warning: /proc/swaps lists an active swap device; the kernel can write tmpfs pages, including the decrypted document, to swap";
 
 pub(super) struct Workspace {
     path: PathBuf,
@@ -62,6 +64,10 @@ impl Workspace {
     #[cfg(target_os = "linux")]
     pub(super) fn create(tier: &str) -> Result<Self, Error> {
         let directory = shm_dir(Path::new(SHM))?.join(format!("yett-{}", unique_suffix()));
+        let swaps = std::fs::read_to_string("/proc/swaps").unwrap_or_default();
+        if let Some(warning) = swap_warning(&swaps) {
+            eprintln!("yett: {warning}");
+        }
         std::fs::create_dir(&directory).map_err(|error| {
             unsupported(&format!("cannot create {}: {error}", directory.display()))
         })?;
@@ -211,6 +217,12 @@ fn verify_tmpfs(path: &Path) -> Result<(), Error> {
         )));
     }
     Ok(())
+}
+
+#[cfg(any(target_os = "linux", test))]
+pub(super) fn swap_warning(swaps: &str) -> Option<&'static str> {
+    let active = swaps.lines().skip(1).any(|line| !line.trim().is_empty());
+    active.then_some(SWAP_WARNING)
 }
 
 #[cfg(any(target_os = "macos", test))]

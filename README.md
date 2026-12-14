@@ -143,9 +143,15 @@ $ yett check                                         # CI: does everything agree
 
 `yett set` on a file that does not exist yet creates it, so a new tier or a new
 key never needs a separate encryption step. `edit` opens the decrypted document
-in `$EDITOR` and re-encrypts on save; the file it hands the editor is
+in `$EDITOR` and re-encrypts on save. The file it hands the editor is
 RAM-backed (Linux `/dev/shm`, a macOS RAM disk created and ejected around the
-editor), never a plain file on disk.
+editor), but an editor also keeps its own swap, undo, backup and history files,
+and its plugins can write or upload what it shows. So `edit` only runs editors
+it can start with that switched off: vim, as `vim --clean -n -i NONE` (and `vi`
+when `vi --version` reports Vim). Any other `$EDITOR` is refused; use `yett set`
+and `yett get` instead, or run `yett edit --unhardened-editor <tier>` to start it
+unchanged after a warning. On Linux, tmpfs pages can still be written to swap;
+`edit` warns when `/proc/swaps` lists an active swap device.
 
 ### Working as a team
 

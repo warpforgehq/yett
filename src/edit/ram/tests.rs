@@ -170,6 +170,23 @@ fn closing_a_workspace_whose_ram_disk_will_not_detach_is_an_error() {
     assert!(text.contains(STUCK_VOLUME), "{text}");
 }
 
+const SWAPS_HEADER: &str = "Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n";
+
+#[test]
+fn an_active_swap_device_earns_a_warning() {
+    let active = format!("{SWAPS_HEADER}/dev/nvme0n1p3    partition\t8388604\t\t0\t\t-2\n");
+    let warning = swap_warning(&active).expect("a swap warning");
+    assert!(warning.contains("swap"), "{warning}");
+    assert!(warning.contains("tmpfs"), "{warning}");
+}
+
+#[test]
+fn no_swap_means_no_warning() {
+    assert_eq!(swap_warning(""), None);
+    assert_eq!(swap_warning(SWAPS_HEADER), None);
+    assert_eq!(swap_warning(&format!("{SWAPS_HEADER}\n")), None);
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn the_macos_ram_disk_enforces_ownership_and_stays_out_of_finder() {
