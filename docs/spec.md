@@ -240,10 +240,15 @@ command (`run`, `get`, `check`, `access sync`) takes `--identity <path>`, with
   stays with `access sync`, run by a current recipient.
 - **`edit`** decrypts to a path, runs `$EDITOR`, and re-encrypts on save. The
   path is RAM-backed, never persistent storage: on Linux a tmpfs mount
-  (`/dev/shm`), on macOS a small RAM disk created, mounted, and ejected around
-  the editor — the approach `pass` ships in `src/platform/darwin.sh`. A real
-  path matters because editors rename on save; a `memfd` or an unlinked fd does
-  not survive that. If neither backend is available, `edit` fails with a
+  (`/dev/shm`), on macOS a small RAM disk created, mounted (ownership
+  enforced, volume root `0700`, hidden from Finder), and ejected around
+  the editor — the approach `pass` ships in `src/platform/darwin.sh`. If
+  `hdiutil detach` fails, `edit` forces `diskutil unmountDisk` and detaches
+  again; a RAM disk that still stays attached is reported on stderr with its
+  device and mount point, and `edit` still saves the edit but exits non-zero.
+  A real path matters because editors rename on save; a `memfd` or an
+  unlinked fd does not survive that. If neither backend is available, `edit`
+  fails with a
   message pointing at `set` and `get`. There is no plain `0600`-on-disk
   fallback, unlike `sops edit`.
 - **`check`** verifies: `.sops.yaml` matches the access list, every reference in
