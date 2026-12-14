@@ -11,9 +11,11 @@ use crate::r#ref::decode_pointer;
 use crate::sops::zeroize_mapping;
 use crate::{access, rops_bridge, sopsconfig};
 
+mod editor;
 mod ram;
 mod signal;
 
+use editor::editor_words;
 use signal::{install_handlers, interrupted_signal, spawn};
 
 const SECRETS_DIR: &str = ".yett";
@@ -67,9 +69,12 @@ pub fn set_with_ref(
     Ok(())
 }
 
-pub fn edit(tier: &str, identity: Option<PathBuf>) -> Result<(), Error> {
+pub fn edit(tier: &str, identity: Option<PathBuf>, unhardened_editor: bool) -> Result<(), Error> {
     let editor = std::env::var("EDITOR").ok();
-    editor_words(editor.as_deref())?;
+    let mut argv = editor_argv(editor.as_deref(), unhardened_editor)?;
+    if unhardened_editor {
+        eprintln!("yett: {}", editor::unhardened_warning(&argv));
+    }
 
     let file = TierFile::open(tier, identity.as_deref())?;
     let plaintext = file.plaintext()?;
@@ -79,7 +84,7 @@ pub fn edit(tier: &str, identity: Option<PathBuf>) -> Result<(), Error> {
     workspace.write(plaintext.as_str())?;
     drop(plaintext);
 
-    let argv = editor_argv(editor.as_deref(), workspace.path())?;
+    argv.push(workspace.path().display().to_string());
     if let Some(signal) = interrupted_signal() {
         return Err(Error::Interrupted(signal));
     }
@@ -328,86 +333,8 @@ fn no_editor() -> Error {
     )
 }
 
-fn editor_words(editor: Option<&str>) -> Result<Vec<String>, Error> {
-    let Some(text) = editor else {
-        return Err(no_editor());
-    };
-    let mut words = Vec::new();
-    let mut current = String::new();
-    let mut started = false;
-    let mut quote: Option<char> = None;
-    let mut chars = text.chars();
-    while let Some(character) = chars.next() {
-        if let Some(open) = quote {
-            if character == open {
-                quote = None;
-            } else if open == '"' && character == '\\' {
-                match chars.next() {
-                    Some(escaped) => {
-                        if escaped == '"' || escaped == '\\' {
-                            current.push(escaped);
-                        } else {
-                            current.push('\\');
-                            current.push(escaped);
-                        }
-                    }
-                    None => {
-                        return Err(Error::Usage(
-                            "$EDITOR ends with a dangling backslash".to_string(),
-                        ))
-                    }
-                }
-            } else {
-                current.push(character);
-            }
-            continue;
-        }
-        match character {
-            '\'' | '"' => {
-                quote = Some(character);
-                started = true;
-            }
-            '\\' => match chars.next() {
-                Some(escaped) => {
-                    current.push(escaped);
-                    started = true;
-                }
-                None => {
-                    return Err(Error::Usage(
-                        "$EDITOR ends with a dangling backslash".to_string(),
-                    ))
-                }
-            },
-            _ if character.is_whitespace() => {
-                if started {
-                    words.push(std::mem::take(&mut current));
-                    started = false;
-                }
-            }
-            _ => {
-                current.push(character);
-                started = true;
-            }
-        }
-    }
-    if quote.is_some() {
-        return Err(Error::Usage(
-            "$EDITOR has an unterminated quote; fix the editor command".to_string(),
-        ));
-    }
-    if started {
-        words.push(current);
-    }
-    if words.is_empty() {
-        return Err(no_editor());
-    }
-    Ok(words)
-}
-
-fn editor_argv(editor: Option<&str>, path: &Path) -> Result<Vec<String>, Error> {
-    let mut argv = editor_words(editor)?;
-    argv.push(path.display().to_string());
-    Ok(argv)
+fn editor_argv(editor: Option<&str>, unhardened: bool) -> Result<Vec<String>, Error> {
+    editor::command(editor_words(editor)?, unhardened, &editor::reports_vim)
 }
 
 #[cfg(test)]

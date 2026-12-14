@@ -3,51 +3,40 @@ use std::sync::atomic::Ordering;
 use super::signal::{should_forward, INTERRUPTED, SI_QUEUE, SI_USER};
 use super::*;
 
-const TARGET: &str = "/dev/shm/yett-dev.yaml";
-
 #[test]
 fn the_editor_string_keeps_its_own_arguments() {
-    let path = Path::new(TARGET);
-    assert_eq!(editor_argv(Some("vi"), path).unwrap(), vec!["vi", TARGET]);
+    assert_eq!(editor_argv(Some("vi"), true).unwrap(), vec!["vi"]);
     assert_eq!(
-        editor_argv(Some("code --wait"), path).unwrap(),
-        vec!["code", "--wait", TARGET]
+        editor_argv(Some("code --wait"), true).unwrap(),
+        vec!["code", "--wait"]
     );
     assert_eq!(
-        editor_argv(Some("  nvim   -u  NONE  "), path).unwrap(),
-        vec!["nvim", "-u", "NONE", TARGET]
+        editor_argv(Some("  nvim   -u  NONE  "), true).unwrap(),
+        vec!["nvim", "-u", "NONE"]
     );
 }
 
 #[test]
 fn quoted_editor_words_survive_spaces() {
-    let path = Path::new(TARGET);
     assert_eq!(
         editor_argv(
             Some("'/Applications/Visual Studio Code.app/bin/code' --wait"),
-            path
+            true
         )
         .unwrap(),
-        vec![
-            "/Applications/Visual Studio Code.app/bin/code",
-            "--wait",
-            TARGET
-        ]
+        vec!["/Applications/Visual Studio Code.app/bin/code", "--wait"]
     );
     assert_eq!(
-        editor_argv(Some("code --user-data-dir=\"/tmp/a b\""), path).unwrap(),
-        vec!["code", "--user-data-dir=/tmp/a b", TARGET]
+        editor_argv(Some("code --user-data-dir=\"/tmp/a b\""), true).unwrap(),
+        vec!["code", "--user-data-dir=/tmp/a b"]
     );
-    let error = editor_argv(Some("code \"unterminated"), path).expect_err("bad quotes");
+    let error = editor_argv(Some("code \"unterminated"), true).expect_err("bad quotes");
     assert!(error.to_string().contains("unterminated"), "{error}");
 }
 
 #[test]
 fn tokenizer_edge_cases_follow_shell_word_rules() {
-    assert_eq!(
-        editor_argv(Some("''"), Path::new(TARGET)).unwrap(),
-        vec!["", TARGET]
-    );
+    assert_eq!(editor_argv(Some("''"), true).unwrap(), vec![""]);
     assert_eq!(
         editor_words(Some("code \"a\\\"b\"")).unwrap(),
         vec!["code", "a\"b"]
@@ -99,9 +88,8 @@ fn an_interrupt_before_the_editor_starts_still_kills_it() {
 
 #[test]
 fn an_unset_or_blank_editor_is_a_usage_error() {
-    let path = Path::new(TARGET);
     for editor in [None, Some(""), Some("   ")] {
-        let error = editor_argv(editor, path).expect_err("no editor");
+        let error = editor_argv(editor, false).expect_err("no editor");
         assert_eq!(error.exit_code(), 1, "{editor:?}");
         assert!(error.to_string().contains("EDITOR"), "{error}");
     }

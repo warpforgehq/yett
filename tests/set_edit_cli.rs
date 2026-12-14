@@ -229,6 +229,7 @@ fn edit_re_encrypts_what_the_editor_wrote() {
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
 
     let out = command(f.dir.path(), &["--identity", f.identity(), "edit", "dev"])
+        .arg("--unhardened-editor")
         .env("EDITOR", &script)
         .output()
         .unwrap();
@@ -256,6 +257,7 @@ fn edit_rejects_what_the_editor_broke() {
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
 
     let out = command(f.dir.path(), &["--identity", f.identity(), "edit", "dev"])
+        .arg("--unhardened-editor")
         .env("EDITOR", &script)
         .output()
         .unwrap();
@@ -351,6 +353,7 @@ fn an_interrupted_edit_cleans_the_ram_workspace_and_reports_128_plus_signal() {
         std::fs::set_permissions(&editor, std::fs::Permissions::from_mode(0o755)).unwrap();
 
         let mut child = command(f.dir.path(), &["--identity", f.identity(), "edit", "dev"])
+            .arg("--unhardened-editor")
             .env("EDITOR", &editor)
             .stdout(Stdio::null())
             .stderr(Stdio::null())

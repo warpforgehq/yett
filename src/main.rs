@@ -62,6 +62,8 @@ enum Command {
     },
     Edit {
         tier: String,
+        #[arg(long)]
+        unhardened_editor: bool,
     },
     Init {
         #[arg(long, value_name = "TIERS", default_value = "dev")]
@@ -148,7 +150,10 @@ fn run(identity: Option<PathBuf>, command: Command) -> Result<(), Error> {
             exclude.as_deref(),
             force,
         ),
-        Command::Edit { tier } => yett::edit::edit(&tier, identity),
+        Command::Edit {
+            tier,
+            unhardened_editor,
+        } => yett::edit::edit(&tier, identity, unhardened_editor),
         Command::Init { tiers, handle } => init(&tiers, handle.as_deref()),
         Command::Keygen { tier, register } => keygen(&tier, register.as_deref()),
         Command::Check { env_file } => yett::check::check(&env_file, identity),

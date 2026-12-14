@@ -252,7 +252,22 @@ command (`run`, `get`, `check`, `access sync`) takes `--identity <path>`, with
   unlinked fd does not survive that. If neither backend is available, `edit`
   fails with a
   message pointing at `set` and `get`. There is no plain `0600`-on-disk
-  fallback, unlike `sops edit`.
+  fallback, unlike `sops edit`. A RAM-backed path does not stop the editor
+  itself from persisting or sending the plaintext (swap, undo, backup and
+  history files, plugins), so `edit` runs only allowlisted editors, with
+  arguments that turn that off: `vim`, and `vi` when `vi --version` reports
+  Vim, run as `<editor> --clean -n -i NONE <words from $EDITOR> <path>`. Words
+  in `$EDITOR` are kept only if they are on a short list of display and mode
+  options (`-o`, `-O`, `-p` with an optional count, `-R`, `-M`, `-m`, `-b`,
+  `-d`, `-y`, `-Z`, `-N`, `-C`, `-X`, `-f`, `-n`, `--nofork`, `--noplugin`,
+  `--not-a-term`); any other word is refused, since vim arguments can load
+  configuration, run commands, hand the file to a running vim server
+  (`--remote…`, `--servername`) or replay keystrokes (`-s`). Any other editor
+  is refused before anything is decrypted, with exit 1 and a message pointing
+  at `set` and `get`. `edit --unhardened-editor`
+  runs `$EDITOR` unchanged after a warning on stderr; the flag has no
+  environment or config equivalent. On Linux, when `/proc/swaps` lists an
+  active swap device, `edit` warns that tmpfs pages can be written to swap.
 - **`check`** verifies: `.sops.yaml` matches the access list, every reference in
   the env file resolves, no secret file has a recipient absent from the access
   list. Made for CI.
