@@ -3,11 +3,18 @@
 #
 # Triggered by a v* tag. The tag must equal "v" + the Cargo.toml version.
 #
-# Repository secrets consumed by this workflow (each job is skipped when its
-# secret is unset, so an untrusted fork cannot publish):
-#   CARGO_REGISTRY_TOKEN  crates.io API token for `cargo publish`
-#   NPM_TOKEN             npm automation token with publish rights on @warpforge
-#   HOMEBREW_TAP_TOKEN    token allowed to push to warpforgehq/homebrew-tap
+# Every job that publishes runs in the protected "release" environment, so a
+# required reviewer approves it. The GitHub Release, which signs the build
+# provenance attestations, runs only in warpforgehq/yett. Registry publishing
+# also runs only there, and only when its repository variable is "true";
+# otherwise the job is skipped, so a fork or an unconfigured registry never
+# publishes:
+#   PUBLISH_CRATES_IO  crates.io via trusted publishing (OIDC, no stored token)
+#   PUBLISH_NPM        npm via trusted publishing (OIDC, with provenance)
+#   PUBLISH_HOMEBREW   push to warpforgehq/homebrew-tap
+#
+# The only stored credential is the "release" environment secret
+#   HOMEBREW_TAP_TOKEN  fine-grained token, contents:write on the tap only
 name: Release
 
 on:
@@ -27,6 +34,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Fail unless the tag is v + Cargo.toml version
         run: |
@@ -62,6 +71,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Install Rust
         run: |
@@ -85,26 +96,40 @@ jobs:
   release:
     name: GitHub Release
     needs: build
+    if: github.repository == 'warpforgehq/yett'
     runs-on: ubuntu-latest
+    environment: release
     permissions:
       contents: write
       actions: read
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: dist
+          pattern: yett-${{ github.ref_name }}-*
           merge-multiple: true
 
       - name: Generate SHA256SUMS
         run: |
           set -eu
           cd dist
-          if command -v sha256sum >/dev/null 2>&1; then
-            sha256sum -- *.tar.gz > SHA256SUMS
-          else
-            shasum -a 256 -- *.tar.gz > SHA256SUMS
-          fi
+          sha256sum -- *.tar.gz > SHA256SUMS
           cat SHA256SUMS
+
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            dist/*.tar.gz
+            dist/SHA256SUMS
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: SHA256SUMS
+          path: dist/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 7
 
       - name: Create the release
         env:
@@ -112,19 +137,26 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           set -eu
+          cd dist
           gh release create "${GITHUB_REF_NAME}" \
             --title "yett ${GITHUB_REF_NAME#v}" \
             --generate-notes \
-            dist/*.tar.gz dist/SHA256SUMS
+            ./*.tar.gz SHA256SUMS
 
   cargo:
     name: cargo publish
     needs: [build, release]
+    if: github.repository == 'warpforgehq/yett' && vars.PUBLISH_CRATES_IO == 'true'
     runs-on: ubuntu-latest
-    env:
-      CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Install Rust
         run: |
@@ -132,33 +164,60 @@ jobs:
           rustup toolchain install stable --profile minimal
           rustup default stable
 
+      - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+        id: auth
+
       - name: Publish to crates.io
-        if: env.CARGO_REGISTRY_TOKEN != ''
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
         run: cargo publish --locked
+
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: target/package/yett-*.crate
 
   npm:
     name: npm publish
-    needs: build
+    needs: [build, release]
+    if: github.repository == 'warpforgehq/yett' && vars.PUBLISH_NPM == 'true'
     runs-on: ubuntu-latest
-    env:
-      NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+    environment: release
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: dist
+          pattern: yett-${{ github.ref_name }}-*
           merge-multiple: true
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+
+      - name: Require npm 11.5.1 or newer for trusted publishing
+        run: |
+          set -eu
+          v="$(npm --version)"
+          echo "npm $v"
+          node -e '
+            const [a, b, c] = process.argv[1].split(".").map(Number);
+            process.exit(a > 11 || (a === 11 && (b > 5 || (b === 5 && c >= 1))) ? 0 : 1);
+          ' "$v" || { echo "npm $v is older than 11.5.1" >&2; exit 1; }
 
       - name: Generate the npm tree
         run: sh scripts/gen-npm.sh "${GITHUB_REF_NAME#v}" dist
 
       - name: Publish @warpforge/yett and platform packages
-        if: env.NPM_TOKEN != ''
         run: |
           set -eu
-          printf '//registry.npmjs.org/:_authToken=%s\n' "$NPM_TOKEN" > "$HOME/.npmrc"
-          trap 'rm -f "$HOME/.npmrc"' EXIT
           tree="dist/npm"
           for pkg in \
             yett-linux-x64 \
@@ -166,19 +225,25 @@ jobs:
             yett-darwin-x64 \
             yett-darwin-arm64
           do
-            ( cd "$tree/$pkg" && npm publish --access public )
+            ( cd "$tree/$pkg" && npm publish --access public --provenance )
           done
-          ( cd "$tree/yett" && npm publish --access public )
+          ( cd "$tree/yett" && npm publish --access public --provenance )
 
   brew:
     name: Homebrew tap
     needs: [build, release]
+    if: github.repository == 'warpforgehq/yett' && vars.PUBLISH_HOMEBREW == 'true'
     runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: read
+      actions: read
     env:
-      HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
       HOMEBREW_TAP_REPO: warpforgehq/homebrew-tap
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
@@ -190,20 +255,19 @@ jobs:
           YETT_REPO: ${{ github.repository }}
         run: |
           set -eu
-          cd dist
-          if command -v sha256sum >/dev/null 2>&1; then
-            sha256sum -- *.tar.gz > SHA256SUMS
-          else
-            shasum -a 256 -- *.tar.gz > SHA256SUMS
-          fi
-          cd ..
+          ( cd dist && sha256sum --check SHA256SUMS )
           sh scripts/gen-brew.sh "${GITHUB_REF_NAME#v}" dist/SHA256SUMS dist/yett.rb
           ruby -c dist/yett.rb
 
       - name: Update the tap
-        if: env.HOMEBREW_TAP_TOKEN != ''
+        env:
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
         run: |
           set -eu
+          if [ -z "$HOMEBREW_TAP_TOKEN" ]; then
+            echo "PUBLISH_HOMEBREW is true but the release environment has no HOMEBREW_TAP_TOKEN" >&2
+            exit 1
+          fi
           git clone --depth 1 \
             "https://x-access-token:${HOMEBREW_TAP_TOKEN}@github.com/${HOMEBREW_TAP_REPO}.git" tap
           mkdir -p tap/Formula
